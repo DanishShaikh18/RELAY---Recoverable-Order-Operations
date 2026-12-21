@@ -1,58 +1,72 @@
 import argparse
 import json
 import os
+import sqlite3
+import sys
 from pathlib import Path
 
-from relay.orders import cancel, offer_line, prepare_storage, seed_o7
-from relay.provider import Provider
-from relay.recovery import recover
+from relay.graph import advance, inspect_case, register
+from relay.orders import prepare_storage, seed_o7
 
 
-def scripted_run(directory, scenario):
-    case = scenario["id"]
-    owner = scenario["session_customer"]
-    if scenario["request"] != "Cancel the white keyboard only":
-        raise ValueError("Unsupported scripted request")
-    offer = offer_line(directory, case, owner, "W1")
-    approval = scenario["approval"]
-    if (approval["decision"], approval["line_id"], approval["amount_paise"]) != (
-        "approve",
-        offer["line_id"],
-        offer["amount_paise"],
-    ):
-        raise ValueError("Scripted approval differs from offer")
-    cancel(directory, case, owner, offer["offer_id"])
-
-    def crash(boundary, attempt):
-        if scenario["fault"] == {"boundary": boundary, "submission": attempt}:
-            os._exit(73)
-
-    return recover(directory, case, owner, Provider(directory), crash)
-
-
-def main() -> None:
+def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["seed", "run", "resume"])
+    parser.add_argument("command", choices=["seed", "run", "resume", "inspect"])
     parser.add_argument("--directory", type=Path, default=Path("local/R07"))
-    parser.add_argument("--case", choices=["R07"], default="R07")
+    parser.add_argument("--case", default="R07")
     parser.add_argument("--model", choices=["scripted"], default="scripted")
+    parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--decision", choices=["approve", "reject"])
+    parser.add_argument("--offer-id")
     args = parser.parse_args()
-    if args.command == "seed":
-        seed_o7(args.directory)
-        return
-    if args.command == "run":
-        prepare_storage(args.directory)
-        cases = Path(__file__).resolve().parents[1] / "cases.jsonl"
-        scenario = next(
-            row
-            for row in map(json.loads, cases.read_text().splitlines())
-            if row["id"] == args.case
-        )
-        scenario.pop("expected")
-        result = scripted_run(args.directory, scenario)
-    else:
-        result = recover(args.directory, args.case, "C7", Provider(args.directory))
-    print(json.dumps(result))
+    directory = args.directory
+    case = args.case
+    owner = os.getenv("RELAY_CUSTOMER", "C7")
+    try:
+        if args.command == "seed":
+            seed_o7(directory)
+            return
+        if args.command == "inspect":
+            result = inspect_case(directory, case, owner)
+        elif args.command == "run":
+            if not directory.exists():
+                seed_o7(directory)
+            prepare_storage(directory)
+            scenario = json.loads(
+                (Path(__file__).resolve().parents[1] / "cases.jsonl")
+                .read_text()
+                .splitlines()[0]
+            )
+            register(directory, case, owner)
+            scripted = not args.interactive and case == "R07"
+            if scripted:
+                print(
+                    "Using scripted fixture approval for R07",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            result = advance(
+                directory,
+                case,
+                owner,
+                initial={
+                    "case": case,
+                    "owner": owner,
+                    "request": scenario["request"],
+                    "fault": scenario["fault"] if scripted else {},
+                },
+                fixture=scenario["approval"] if scripted else None,
+            )
+        else:
+            answer = (
+                {"decision": args.decision, "offer_id": args.offer_id}
+                if args.decision or args.offer_id
+                else None
+            )
+            result = advance(directory, case, owner, answer=answer)
+        print(json.dumps(result))
+    except (ValueError, sqlite3.Error, OSError) as error:
+        parser.exit(2, str(error) + "\n")
 
 
 if __name__ == "__main__":

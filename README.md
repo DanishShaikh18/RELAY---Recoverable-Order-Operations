@@ -25,3 +25,15 @@ On its first run, R07 intentionally exits with code 73 after the provider commit
 Cancellation and its pending refund operation commit together. A case can recover its operation using its stored offer. The provider binds each operation key to one line and amount. Recovery looks up that key before spending either of its two durable submission reservations. A matching receipt completes the refund even after both reservations are spent. An unavailable lookup, mismatched receipt or exhausted budget with no receipt leaves the cancellation in place and reports “refund pending review”.
 
 This phase uses one recovery driver per case and a scripted customer decision. Separate cases can race for the same line. The simulated provider retains its keys and exposes committed receipts immediately. Graph checkpoints and interactive approval belong to Phase 3.
+
+## Checkpointed CLI
+
+Run creates the scenario if needed. Each case has a persistent SQLite checkpoint thread. Use a fresh directory for a new run. To pause for a human decision:
+
+```powershell
+python -m relay.demo run --interactive --directory local/manual
+python -m relay.demo inspect --directory local/manual
+python -m relay.demo resume --directory local/manual --decision approve --offer-id DISPLAYED_ID
+```
+
+Use reject to decline. Resume without a decision displays the pending offer or continues interrupted execution. Inspect reads order and ledger evidence. RELAY_CUSTOMER selects the simulated session customer (default C7).

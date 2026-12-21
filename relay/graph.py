@@ -1,0 +1,171 @@
+import os
+import sqlite3
+from contextlib import closing, contextmanager
+from typing import TypedDict
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from relay.orders import cancel, offer_line, transaction
+from relay.provider import Provider
+from relay.recovery import recover
+
+
+class State(TypedDict, total=False):
+    case: str
+    owner: str
+    request: str
+    fault: dict
+    offer: dict
+    decision: str
+    result: dict
+
+
+def register(directory, case, owner):
+    with transaction(directory) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS cases (case_id TEXT PRIMARY KEY, owner TEXT NOT NULL)"
+        )
+        if not db.execute("SELECT 1 FROM orders WHERE owner=?", (owner,)).fetchone():
+            raise ValueError("Unknown customer")
+        if db.execute("SELECT 1 FROM offers WHERE case_id=?", (case,)).fetchone():
+            raise ValueError("Case already exists")
+        try:
+            db.execute("INSERT INTO cases VALUES (?,?)", (case, owner))
+        except sqlite3.IntegrityError as error:
+            raise ValueError("Case already exists") from error
+
+
+def read_db(path):
+    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return closing(db)
+
+
+def authorize(directory, case, owner):
+    with read_db(directory / "orders.db") as db:
+        if not db.execute(
+            "SELECT 1 FROM cases WHERE case_id=? AND owner=?", (case, owner)
+        ).fetchone():
+            raise ValueError("Unknown case for this customer")
+
+
+def inspect_case(directory, case, owner):
+    authorize(directory, case, owner)
+    with read_db(directory / "orders.db") as db:
+        lines = [
+            dict(r)
+            for r in db.execute(
+                "SELECT lines.* FROM lines JOIN orders USING(order_id) WHERE owner=? ORDER BY line_id",
+                (owner,),
+            )
+        ]
+        op = db.execute("SELECT * FROM operations WHERE case_id=?", (case,)).fetchone()
+        offer = db.execute("SELECT * FROM offers WHERE case_id=?", (case,)).fetchone()
+    with read_db(directory / "provider.db") as db:
+        ledger = (
+            [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM ledger WHERE operation_id=?", (op["operation_id"],)
+                )
+            ]
+            if op
+            else []
+        )
+    return {
+        "lines": lines,
+        "offer": dict(offer) if offer else None,
+        "operation": dict(op) if op else None,
+        "ledger": ledger,
+    }
+
+
+@contextmanager
+def workflow(directory):
+    def prepare(s):
+        row = offer_line(directory, s["case"], s["owner"], "W1")
+        return {"offer": dict(row)}
+
+    def approval(s):
+        answer = interrupt({"kind": "approval", **s["offer"]})
+        if answer["offer_id"] != s["offer"]["offer_id"] or answer["decision"] not in (
+            "approve",
+            "reject",
+        ):
+            raise ValueError("Invalid approval")
+        return {"decision": answer["decision"]}
+
+    def mutate(s):
+        if s["decision"] == "reject":
+            return {"result": {"case": "rejected"}}
+        try:
+            cancel(directory, s["case"], s["owner"], s["offer"]["offer_id"])
+        except ValueError as error:
+            return {"result": {"case": "denied", "message": str(error)}}
+        return {}
+
+    def reconcile(s):
+        def stop(boundary, attempt):
+            if s.get("fault") == {"boundary": boundary, "submission": attempt}:
+                os._exit(73)
+
+        return {
+            "result": recover(
+                directory, s["case"], s["owner"], Provider(directory), stop
+            )
+        }
+
+    graph = StateGraph(State)
+    for fn in (prepare, approval, mutate, reconcile):
+        graph.add_node(fn.__name__, fn)
+    graph.add_edge(START, "prepare")
+    graph.add_edge("prepare", "approval")
+    graph.add_edge("approval", "mutate")
+    graph.add_conditional_edges(
+        "mutate", lambda s: END if s.get("result") else "reconcile"
+    )
+    graph.add_edge("reconcile", END)
+    with SqliteSaver.from_conn_string(str(directory / "checkpoints.db")) as saver:
+        yield graph.compile(checkpointer=saver)
+
+
+def advance(directory, case, owner, initial=None, answer=None, fixture=None):
+    authorize(directory, case, owner)
+    config = {"configurable": {"thread_id": case}}
+    with workflow(directory) as graph:
+        snap = graph.get_state(config)
+        value = initial
+        while True:
+            if snap.interrupts:
+                prompt = snap.interrupts[0].value
+                if (
+                    fixture
+                    and prompt["line_id"] == fixture["line_id"]
+                    and prompt["amount_paise"] == fixture["amount_paise"]
+                ):
+                    answer = {
+                        "offer_id": prompt["offer_id"],
+                        "decision": fixture["decision"],
+                    }
+                    fixture = None
+                if answer is None:
+                    return {"case": "awaiting_approval", **prompt}
+                if answer.get("offer_id") != prompt["offer_id"] or answer.get(
+                    "decision"
+                ) not in ("approve", "reject"):
+                    raise ValueError(
+                        "Supply the displayed offer ID and approve or reject"
+                    )
+                value = Command(resume=answer)
+                answer = None
+            elif answer is not None:
+                raise ValueError("No approval pending")
+            elif not snap.next and snap.values:
+                return snap.values["result"]
+            elif value is None and not snap.values:
+                raise ValueError("No checkpoint available")
+            graph.invoke(value, config, durability="sync")
+            value = None
+            snap = graph.get_state(config)
