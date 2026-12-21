@@ -1,0 +1,1 @@
+{"id":"R07","fixture":"O7","session_customer":"C7","request":"Cancel the white keyboard only","approval":{"decision":"approve","line_id":"W1","amount_paise":250000},"fault":{"boundary":"after_provider_commit_before_response","submission":1},"expected":{"line":"W1","untouched":"B1","refund_paise":250000,"case":"completed"}}
