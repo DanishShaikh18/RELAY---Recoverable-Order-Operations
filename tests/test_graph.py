@@ -86,3 +86,34 @@ def test_phase2_case_remains_resumable(directory_path):
         inspect_case(directory_path, "legacy", "C7")["operation"]["status"] == "pending"
     )
     assert advance(directory_path, "legacy", "C7")["case"] == "completed"
+
+
+def test_resume_registration_before_first_checkpoint(directory_path):
+    from relay.graph import register
+    from relay.orders import seed_o7
+
+    seed_o7(directory_path)
+    register(directory_path, "R07", "C7", start={"request": "Cancel B1"})
+    prompt = cli(directory_path, "resume")
+    assert prompt["case"] == "awaiting_approval"
+    assert prompt["line_id"] == "B1"
+    assert cli(directory_path, "inspect")["operation"] is None
+
+
+def test_rejection_on_run_cannot_trigger_fixture_approval(directory_path):
+    cli(directory_path, "run", "--decision", "reject", ok=False)
+    assert not directory_path.exists()
+
+
+def test_inspect_preserves_local_evidence_during_provider_outage(directory_path):
+    from relay.graph import inspect_case
+    from relay.orders import cancel, offer_line, seed_o7
+
+    seed_o7(directory_path)
+    offer = offer_line(directory_path, "legacy", "C7", "W1")
+    cancel(directory_path, "legacy", "C7", offer["offer_id"])
+    (directory_path / "provider.db").rename(directory_path / "offline.db")
+    report = inspect_case(directory_path, "legacy", "C7")
+    assert report["operation"]["status"] == "pending"
+    assert report["ledger"] is None
+    assert not (directory_path / "provider.db").exists()

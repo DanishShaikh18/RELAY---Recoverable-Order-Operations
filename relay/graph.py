@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -25,17 +26,22 @@ class State(TypedDict, total=False):
     result: dict
 
 
-def register(directory, case, owner):
+def register(directory, case, owner, *, start=None):
     with transaction(directory) as db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS cases (case_id TEXT PRIMARY KEY, owner TEXT NOT NULL)"
         )
+        if "start" not in {r["name"] for r in db.execute("PRAGMA table_info(cases)")}:
+            db.execute("ALTER TABLE cases ADD COLUMN start TEXT")
         if not db.execute("SELECT 1 FROM orders WHERE owner=?", (owner,)).fetchone():
             raise ValueError("Unknown customer")
         if db.execute("SELECT 1 FROM offers WHERE case_id=?", (case,)).fetchone():
             raise ValueError("Case already exists")
         try:
-            db.execute("INSERT INTO cases VALUES (?,?)", (case, owner))
+            db.execute(
+                "INSERT INTO cases (case_id,owner,start) VALUES (?,?,?)",
+                (case, owner, json.dumps(start) if start else None),
+            )
         except sqlite3.IntegrityError as error:
             raise ValueError("Case already exists") from error
 
@@ -92,17 +98,20 @@ def inspect_case(directory, case, owner):
         ]
         op = db.execute("SELECT * FROM operations WHERE case_id=?", (case,)).fetchone()
         offer = db.execute("SELECT * FROM offers WHERE case_id=?", (case,)).fetchone()
-    with read_db(directory / "provider.db") as db:
-        ledger = (
-            [
-                dict(r)
-                for r in db.execute(
-                    "SELECT * FROM ledger WHERE operation_id=?", (op["operation_id"],)
-                )
-            ]
-            if op
-            else []
-        )
+    ledger = []
+    if op:
+        try:
+            with read_db(directory / "provider.db") as db:
+                ledger = [
+                    dict(r)
+                    for r in db.execute(
+                        "SELECT * FROM ledger WHERE operation_id=?",
+                        (op["operation_id"],),
+                    )
+                ]
+        except sqlite3.OperationalError:
+            # Unknown is different from an authoritative empty result.
+            ledger = None
     return {
         "lines": lines,
         "offer": dict(offer) if offer else None,
@@ -203,7 +212,21 @@ def advance(
     config = {"configurable": {"thread_id": case}}
     with workflow(directory, provider, call) as graph:
         snap = graph.get_state(config)
+        if initial is not None and (snap.values or snap.next):
+            raise ValueError("Case already started")
         value = initial
+        if not snap.values and not snap.next and value is None:
+            with read_db(directory / "orders.db") as db:
+                row = db.execute(
+                    "SELECT * FROM cases WHERE case_id=? AND owner=?", (case, owner)
+                ).fetchone()
+                has_offer = db.execute(
+                    "SELECT 1 FROM offers WHERE case_id=?", (case,)
+                ).fetchone()
+                if dict(row).get("start") and not has_offer:
+                    value = json.loads(row["start"])
+        if value is not None:
+            value = {**value, "case": case, "owner": owner}
         while True:
             if snap.interrupts:
                 prompt = snap.interrupts[0].value
@@ -250,7 +273,7 @@ def advance(
                 raise ValueError("No approval pending")
             elif not snap.next and snap.values:
                 return snap.values["result"]
-            elif value is None and not snap.values:
+            elif value is None and not snap.values and not snap.next:
                 raise ValueError("No checkpoint available")
             graph.invoke(value, config, durability="sync")
             value = None

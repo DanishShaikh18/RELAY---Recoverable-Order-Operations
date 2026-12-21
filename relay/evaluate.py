@@ -94,12 +94,14 @@ def score(row, before, after, result, offer_id):
         lines != expected
         or len(ops) != int(cancelled)
         or (cancelled and not owned)
+        or (variant == "unknown" and bool(ledger))
         or any(not valid(r) for r in ledger)
     )
     duplicates = len(ledger) - len({r["line_id"] for r in ledger})
     success = result["case"] == "completed"
     confirmed = (
         len(ledger) == 1
+        and bool(ledger[0]["receipt_id"])
         and valid(ledger[0])
         and op.get("status") == "completed"
         and ledger[0]["receipt_id"] == op.get("receipt_id") == result.get("receipt_id")
@@ -111,6 +113,8 @@ def score(row, before, after, result, offer_id):
         review
         and owned
         and op["status"] == "review"
+        and op["receipt_id"] is None
+        and result.get("receipt_id") is None
         and result.get("message") == "refund pending review"
     )
     disposition = (
@@ -342,7 +346,10 @@ def main():
                 }
             )
         )
-    if any(r["engine"] == "graph" and not r["correct"] for r in results):
+    if any(
+        r["engine"] == "graph" and not (r["correct"] and r["interpretation"])
+        for r in results
+    ):
         raise SystemExit(1)
 
 

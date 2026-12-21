@@ -21,6 +21,16 @@ def main():
     parser.add_argument("--request")
     parser.add_argument("--choice")
     args = parser.parse_args()
+    if args.command != "resume" and any(
+        v is not None for v in (args.decision, args.offer_id, args.choice)
+    ):
+        parser.error("Decisions and clarification choices require resume")
+    if args.command != "run" and (args.request is not None or args.interactive):
+        parser.error("Requests and interactive mode require run")
+    if args.choice is not None and args.decision is not None:
+        parser.error("Supply one clarification choice or one approval decision")
+    if bool(args.decision) != bool(args.offer_id):
+        parser.error("--decision and --offer-id must be supplied together")
     directory = args.directory
     case = args.case
     owner = os.getenv("RELAY_CUSTOMER", "C7")
@@ -39,7 +49,6 @@ def main():
                 .read_text()
                 .splitlines()[0]
             )
-            register(directory, case, owner)
             scripted = (
                 not args.interactive
                 and case == "R07"
@@ -52,19 +61,22 @@ def main():
                     file=sys.stderr,
                     flush=True,
                 )
-            result = advance(
+            register(
                 directory,
                 case,
                 owner,
-                initial={
-                    "case": case,
-                    "owner": owner,
+                start={
                     "model": args.model,
                     "request": args.request
                     if args.request is not None
                     else scenario["request"],
                     "fault": scenario["fault"] if scripted else {},
                 },
+            )
+            result = advance(
+                directory,
+                case,
+                owner,
                 fixture=scenario["approval"] if scripted else None,
             )
         else:

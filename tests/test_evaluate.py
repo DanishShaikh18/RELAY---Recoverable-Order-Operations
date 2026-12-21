@@ -39,3 +39,22 @@ def test_evaluator_detects_equal_price_wrong_line_and_sibling_change(tmp_path):
     assert not measured["correct"] and measured["false_success"] == 1
     after[0]["B1"]["version"] += 1
     assert score(row, before, after, result, offer["offer_id"])["unauthorized"] == 1
+
+
+def test_unavailable_lookup_scenario_rejects_unexpected_refund(tmp_path):
+    directory = tmp_path / "case"
+    row = {
+        "id": "E13",
+        "variant": "unknown",
+        "line": "W1",
+        "split": "development",
+        "request": "cancel W1",
+    }
+    assert run_case(directory, row, "graph")["correct"]
+    after = evidence(directory)
+    before = deepcopy(after[0])
+    before["W1"].update(fulfilment_state="unshipped", version=1)
+    op = after[1][0]
+    after[2].append({**op, "receipt_id": "unexpected"})
+    result = {"case": "review", "message": "refund pending review"}
+    assert not score(row, before, after, result, op["offer_id"])["correct"]
