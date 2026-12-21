@@ -1,45 +1,93 @@
-# Relay
+Ôªø# Relay
 
-Relay is a local order-cancellation and refund-recovery simulation. Phase 2 uses independent SQLite files for the order transaction and the simulated provider ledger. The scripted R07 case approves the white keyboard in order O7 for 250000 paise.
+Relay cancels one line in a synthetic order and recovers its refund after a process crash. The demo uses Python 3.11, LangGraph and independent SQLite files for orders, workflow checkpoints and provider receipts.
 
-## Run on Windows
+## Reproduce the crash
 
-From the repository root with Python 3.11:
+From a fresh clone on Windows, run in PowerShell:
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
-.\.venv\Scripts\python -m relay.demo seed
-.\.venv\Scripts\python -m relay.demo run
-.\.venv\Scripts\python -m relay.demo resume
-.\.venv\Scripts\python -m relay.demo resume
-.\.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\Activate.ps1
+python -m relay.demo run --case R07 --model scripted
+python -m relay.demo inspect --case R07
+python -m relay.demo resume --case R07
+python -m relay.demo resume --case R07
+python -m relay.demo inspect --case R07
 ```
 
-Seed creates local/R07 and refuses to overwrite an existing scenario. For another run, pass the same fresh --directory path to each demo command. An unused Phase 1 fixture can start directly with run.
+The first command that runs R07 prints a fixture-approval notice and exits with code 73. Inspect should show cancelled W1, unshipped B1, one pending operation and one ledger receipt for 250000 paise. Both resumes return the same receipt. The final operation is completed. Run refuses to overwrite the case. To reset the experiment while retaining evidence, use the same new `--directory local/run2` on each command. The optional seed command prepares a fresh directory without starting the graph.
 
-On its first run, R07 intentionally exits with code 73 after the provider commits and before it returns a receipt. At that point orders.db contains a cancelled W1 and one pending operation. provider.db contains one receipt. Both resumes report completion with the same receipt ID. B1 stays unchanged. The subprocess acceptance test inspects both files before the first resume and after each resume.
-
-## Recovery rules
-
-Cancellation and its pending refund operation commit together. A case can recover its operation using its stored offer. The provider binds each operation key to one line and amount. Recovery looks up that key before spending either of its two durable submission reservations. A matching receipt completes the refund even after both reservations are spent. An unavailable lookup, mismatched receipt or exhausted budget with no receipt leaves the cancellation in place and reports ìrefund pending reviewî.
-
-This phase uses one recovery driver per case and a scripted customer decision. Separate cases can race for the same line. The simulated provider retains its keys and exposes committed receipts immediately. Graph checkpoints and interactive approval belong to Phase 3.
-
-## Checkpointed CLI
-
-Run creates the scenario if needed. Each case has a persistent SQLite checkpoint thread. Use a fresh directory for a new run. To pause for a human decision:
+## Approve or clarify
 
 ```powershell
-python -m relay.demo run --interactive --directory local/manual
-python -m relay.demo inspect --directory local/manual
+python -m relay.demo run --interactive --directory local/manual --request "cancel my keyboard"
+python -m relay.demo resume --directory local/manual --choice W1
 python -m relay.demo resume --directory local/manual --decision approve --offer-id DISPLAYED_ID
 ```
 
-Use reject to decline. Resume without a decision displays the pending offer or continues interrupted execution. Inspect reads order and ledger evidence. RELAY_CUSTOMER selects the simulated session customer (default C7).
+Use the actual displayed offer ID. Reject declines the offer. Resume without a decision displays a pending prompt, continues interrupted execution or returns the terminal result. The simulated session owner comes from RELAY_CUSTOMER (default C7). Inspect reads that customer's lines and the case's operation and receipt. One recovery driver owns a case at a time.
 
-## Bounded interpretation
+The case ID selects a checkpoint thread. An offer binds owner, case, line, item version and amount. Approval rechecks these fields in the cancellation transaction. Competing approvals for one line produce a single winning operation. Its operation ID becomes the provider key. After an uncertain submission, Relay checks for a matching receipt. Authoritative absence permits another reservation within the two-submission limit. Unavailable status, a mismatch or an exhausted budget leaves the refund pending review. This simulation assumes permanent keys and immediate visibility of committed receipts.
 
-Use --request with run to enter a cancellation. An ambiguous request pauses before an offer. Resume with --choice W1 (or another displayed line ID), inspect the new offer, then approve its ID. The resolver supports a line ID or item type with optional color. The CLI requires human approval for custom requests and local-model runs.
+## Local model
 
-For Ollama, set MODEL_URL to the server base URL and MODEL_ID to an installed model, then pass --model local. The first structured model turn requests the customer-scoped lookup. A later proposal must agree with the deterministic resolver. Four model turns, four lookups, one malformed-output retry and a 45-second request timeout bound execution. The scripted adapter is the offline default.
+Start a local Ollama server with an installed model, then set the endpoint and model in the current shell:
+
+```powershell
+$env:MODEL_URL = "http://127.0.0.1:11434"
+$env:MODEL_ID = "qwen3-vl:2b-instruct"
+python -m relay.demo run --directory local/model-demo --model local --request "Cancel the white keyboard only"
+```
+
+The first structured model turn requests the customer-scoped lookup. The resolver checks the proposed line against all owned candidates before offering approval. It accepts a line ID or an item type with optional color. Ambiguous, conflicting and unsupported requests pause for an explicit line choice. Each investigation allows four model turns, four lookups, one malformed-output retry and a 45-second request timeout. Custom requests and local-model runs require a human decision.
+
+## Evaluation
+
+```powershell
+python -m pytest -q
+python -m ruff format --check relay tests
+python -m ruff check .
+python -m pip check
+python -m relay.evaluate --model scripted
+python -m relay.evaluate --model local
+python -m relay.evaluate --model scripted --case E06
+```
+
+Each evaluator emits per-run JSON followed by a summary. The scripted benchmark runs both engines in fresh scenario directories. Both receive the same requests, model behavior, approval decisions and provider faults. The single-submission baseline reports uncertainty on timeout. The graph reconciles the ledger. The scorer checks all line fields, operation ownership, ledger entries, receipt identity and customer response. Tests deliberately substitute a sibling receipt at the same price and alter an unrelated line. R07 and the reservation-crash tests use real child-process termination. The paired benchmark injects timeouts.
+
+**Observed scripted results** at code commit `9f998a6`, dataset blob `ad7abce`, one run per scenario per engine:
+
+| Measure | Single submission | Recovery graph |
+|---|---:|---:|
+| Correct final dispositions | 19/24 | 24/24 |
+| Correct interpretation before approval | 24/24 | 24/24 |
+| Recoverable faults completed | 0/5 | 5/5 |
+| Refunds safely sent to review | 7 | 2 |
+| Duplicate refunds / unauthorized changes / false successes | 0 / 0 / 0 | 0 / 0 / 0 |
+| Median elapsed time, excluding fixture setup | 14.9 ms | 58.5 ms |
+| Scripted model turns | 48 | 48 |
+
+In E06, the provider committed the refund and its response timed out. The baseline left the refund in review. The graph found the receipt and reported completion.
+
+**Observed local interpretation** on the same code and dataset: 24 requests, three repetitions each. The eight held-out scenarios were reserved before model smoke testing. They include request patterns shared with development, so these figures measure this small fixture suite.
+
+| Split | Raw proposed action and line | Resolver outcome before approval |
+|---|---:|---:|
+| Development, 16 scenarios | 36/48 | 48/48 |
+| Held out, 8 scenarios | 18/24 | 24/24 |
+| Total | 54/72 | 72/72 |
+
+For E03 (‚Äúcancel my keyboard‚Äù), Qwen proposed B1 on all three runs. Both W1 and B1 matched, so the resolver asked for clarification and withheld approval. The local benchmark measures interpretation only. It made 144 model calls, with median elapsed time of 437 ms per request on a warm server.
+
+Measured on Windows, CPython 3.11.18, Ryzen 5 7535HS and RTX 3050 Laptop GPU (6 GB), using Ollama 0.40.18 and qwen3-vl:2b-instruct Q4_K_M (model ID afc393e3572c). Decoding used temperature 0, seed 7, context 2048 and an 80-token output limit. Requirements pin the tested Python packages.
+
+On the measurement machine, the WindowsApps Ollama launcher could list models but failed to locate its inference runner. The benchmark used the installed executable from a second PowerShell window:
+
+```powershell
+$env:OLLAMA_HOST = "127.0.0.1:11435"
+& "$env:LOCALAPPDATA/Programs/Ollama/ollama.exe" serve
+```
+
+For this configuration set MODEL_URL to http://127.0.0.1:11435 in the evaluation shell. The clean-clone check installed 47 pinned dependencies, reproduced R07 and both resumes, and passed all 54 tests.
