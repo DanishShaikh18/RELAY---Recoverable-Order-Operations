@@ -48,10 +48,25 @@ def read_db(path):
 
 def authorize(directory, case, owner):
     with read_db(directory / "orders.db") as db:
-        if not db.execute(
-            "SELECT 1 FROM cases WHERE case_id=? AND owner=?", (case, owner)
+        registered = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='cases'"
+        ).fetchone()
+        if registered:
+            entry = db.execute(
+                "SELECT owner FROM cases WHERE case_id=?", (case,)
+            ).fetchone()
+            if entry:
+                if entry["owner"] != owner:
+                    raise ValueError("Unknown case for this customer")
+                return "graph"
+        # Phase 2 wrote operations before the case registry existed.
+        if db.execute(
+            """SELECT 1 FROM offers JOIN operations USING(case_id,offer_id)
+                       WHERE case_id=? AND owner=?""",
+            (case, owner),
         ).fetchone():
-            raise ValueError("Unknown case for this customer")
+            return "legacy"
+        raise ValueError("Unknown case for this customer")
 
 
 def owned_items(directory, owner):
@@ -97,13 +112,14 @@ def inspect_case(directory, case, owner):
 
 
 @contextmanager
-def workflow(directory):
+def workflow(directory, provider=None, call=None):
     def investigate(s):
         return {
             "interpretation": interpret(
                 s["request"],
                 lambda: owned_items(directory, s["owner"]),
                 s.get("model", "scripted"),
+                call=call,
             )
         }
 
@@ -147,7 +163,7 @@ def workflow(directory):
 
         return {
             "result": recover(
-                directory, s["case"], s["owner"], Provider(directory), stop
+                directory, s["case"], s["owner"], provider or Provider(directory), stop
             )
         }
 
@@ -169,10 +185,23 @@ def workflow(directory):
         yield graph.compile(checkpointer=saver)
 
 
-def advance(directory, case, owner, initial=None, answer=None, fixture=None):
-    authorize(directory, case, owner)
+def advance(
+    directory,
+    case,
+    owner,
+    initial=None,
+    answer=None,
+    fixture=None,
+    *,
+    provider=None,
+    call=None,
+):
+    if authorize(directory, case, owner) == "legacy":
+        if initial or answer:
+            raise ValueError("Legacy operation already approved")
+        return recover(directory, case, owner, Provider(directory))
     config = {"configurable": {"thread_id": case}}
-    with workflow(directory) as graph:
+    with workflow(directory, provider, call) as graph:
         snap = graph.get_state(config)
         value = initial
         while True:
@@ -180,7 +209,11 @@ def advance(directory, case, owner, initial=None, answer=None, fixture=None):
                 prompt = snap.interrupts[0].value
                 if prompt["kind"] == "clarification":
                     if answer is None:
-                        return {"case": "awaiting_clarification", **prompt}
+                        return {
+                            "case": "awaiting_clarification",
+                            "calls": snap.values["interpretation"]["calls"],
+                            **prompt,
+                        }
                     if not isinstance(answer.get("choice"), str) or answer[
                         "choice"
                     ] not in [r["line_id"] for r in prompt["choices"]]:
@@ -200,7 +233,11 @@ def advance(directory, case, owner, initial=None, answer=None, fixture=None):
                     }
                     fixture = None
                 if answer is None:
-                    return {"case": "awaiting_approval", **prompt}
+                    return {
+                        "case": "awaiting_approval",
+                        "calls": snap.values.get("interpretation", {}).get("calls", 0),
+                        **prompt,
+                    }
                 if answer.get("offer_id") != prompt["offer_id"] or answer.get(
                     "decision"
                 ) not in ("approve", "reject"):

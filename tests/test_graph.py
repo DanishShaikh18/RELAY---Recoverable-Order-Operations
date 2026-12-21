@@ -71,3 +71,18 @@ def test_owner_and_existing_case(directory_path):
         cli(directory_path, command, owner="other", ok=False)
     cli(directory_path, "run", ok=False)
     assert cli(directory_path, "resume")["case"] == "awaiting_approval"
+
+
+def test_phase2_case_remains_resumable(directory_path):
+    from relay.graph import advance, inspect_case
+    from relay.orders import cancel, offer_line, seed_o7
+
+    seed_o7(directory_path)
+    offer = offer_line(directory_path, "legacy", "C7", "W1")
+    cancel(directory_path, "legacy", "C7", offer["offer_id"])
+    with pytest.raises(ValueError):
+        advance(directory_path, "legacy", "other")
+    assert (
+        inspect_case(directory_path, "legacy", "C7")["operation"]["status"] == "pending"
+    )
+    assert advance(directory_path, "legacy", "C7")["case"] == "completed"
