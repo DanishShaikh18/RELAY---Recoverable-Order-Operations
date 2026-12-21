@@ -1,6 +1,6 @@
 # Relay
 
-A local crash-recovery demo for order cancellations. Phase 1 seeds synthetic order O7 and specifies the R07 recovery contract. The order database is created during seeding. Provider and checkpoint files belong to later phases.
+Relay is a local order-cancellation and refund-recovery simulation. Phase 2 uses independent SQLite files for the order transaction and the simulated provider ledger. The scripted R07 case approves the white keyboard in order O7 for 250000 paise.
 
 ## Run on Windows
 
@@ -10,13 +10,18 @@ From the repository root with Python 3.11:
 py -3.11 -m venv .venv
 .\.venv\Scripts\python -m pip install -r requirements.txt
 .\.venv\Scripts\python -m relay.demo seed
+.\.venv\Scripts\python -m relay.demo run
+.\.venv\Scripts\python -m relay.demo resume
+.\.venv\Scripts\python -m relay.demo resume
 .\.venv\Scripts\python -m pytest -q
 ```
 
-Seed creates local/R07/orders.db and refuses to replace an existing directory. Use --directory with a fresh path to repeat. Tests use isolated temporary directories.
+Seed creates local/R07 and refuses to overwrite an existing scenario. For another run, pass the same fresh --directory path to each demo command. An unused Phase 1 fixture can start directly with run.
 
-## Phase 1 acceptance
+On its first run, R07 intentionally exits with code 73 after the provider commits and before it returns a receipt. At that point orders.db contains a cancelled W1 and one pending operation. provider.db contains one receipt. Both resumes report completion with the same receipt ID. B1 stays unchanged. The subprocess acceptance test inspects both files before the first resume and after each resume.
 
-The seed test must pass. R07 is an intentionally failing acceptance test until Phase 2 implements cancellation and provider submission. Its run command starts from a seeded, unused fixture. The scripted driver must read the scenario input without exposing expected results to the workflow, approve the displayed offer only when its line and amount match, and terminate the process with exit code 73 immediately after the first provider commit. The parent inspects both databases before restarting. Each resume runs in a fresh interpreter and checks the customer response, operation, receipt and both lines.
+## Recovery rules
 
-Tested on Windows with CPython 3.11.18.
+Cancellation and its pending refund operation commit together. A case can recover its operation using its stored offer. The provider binds each operation key to one line and amount. Recovery looks up that key before spending either of its two durable submission reservations. A matching receipt completes the refund even after both reservations are spent. An unavailable lookup, mismatched receipt or exhausted budget with no receipt leaves the cancellation in place and reports “refund pending review”.
+
+This phase uses one recovery driver per case and a scripted customer decision. Separate cases can race for the same line. The simulated provider retains its keys and exposes committed receipts immediately. Graph checkpoints and interactive approval belong to Phase 3.
