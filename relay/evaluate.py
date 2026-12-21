@@ -271,6 +271,7 @@ def local_trial(request, directory, expected):
             pass
     return {
         **value,
+        "model_replies": len(replies),
         "raw_correct": raw_correct,
         "action": final_action,
         "proposed": proposed,
@@ -331,6 +332,7 @@ def main():
                     **{
                         k: sum(r[k] for r in group)
                         for k in (
+                            "model_replies",
                             "raw_correct",
                             "calls",
                             "interpretation",
@@ -345,6 +347,10 @@ def main():
                     },
                 }
             )
+        )
+    if args.model == "local" and any(r["model_replies"] < r["calls"] for r in results):
+        raise SystemExit(
+            "Incomplete local evaluation: check MODEL_URL, MODEL_ID and Ollama inference."
         )
     if any(
         r["engine"] == "graph" and not (r["correct"] and r["interpretation"])

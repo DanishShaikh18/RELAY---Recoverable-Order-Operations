@@ -1,13 +1,29 @@
 import json
+import sys
 from copy import deepcopy
 
 import pytest
 
+from relay import evaluate
 from relay.evaluate import DATA, evidence, run_case, score
 from relay.graph import register
 from relay.orders import cancel, offer_line, seed_o7, transaction
 from relay.provider import Provider
 from relay.recovery import recover
+
+
+def test_local_evaluation_requires_model_replies(monkeypatch, capsys):
+    def unavailable(messages):
+        raise OSError("inference unavailable")
+
+    monkeypatch.setattr(evaluate, "local_call", unavailable)
+    monkeypatch.setattr(
+        sys, "argv", ["relay.evaluate", "--model", "local", "--case", "E01"]
+    )
+    with pytest.raises(SystemExit, match="Incomplete local evaluation"):
+        evaluate.main()
+    summary = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert summary["model_replies"] == 0 and summary["calls"] == 3
 
 
 @pytest.mark.parametrize(

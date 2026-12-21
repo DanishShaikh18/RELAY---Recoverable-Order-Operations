@@ -4,7 +4,7 @@ Relay cancels one line in a synthetic order and recovers its refund after a proc
 
 ## Reproduce the crash
 
-From a fresh clone on Windows, run in PowerShell:
+From a fresh clone on Windows, run in PowerShell. If the Python launcher cannot find 3.11, use `uv venv --seed --python 3.11 .venv` in place of the first command (requires uv).
 
 ```powershell
 py -3.11 -m venv .venv
@@ -33,12 +33,21 @@ The case ID selects a checkpoint thread. An offer binds owner, case, line, item 
 
 ## Local model
 
-Start a local Ollama server with an installed model, then set the endpoint and model in the current shell:
+Use a local Ollama server with an installed model. On the tested Windows machine the default launcher listed models but returned HTTP 500 on inference. To reproduce the working setup, run the installed executable in a second PowerShell window:
 
 ```powershell
-$env:MODEL_URL = "http://127.0.0.1:11434"
+$env:OLLAMA_HOST = "127.0.0.1:11435"
+& "$env:LOCALAPPDATA/Programs/Ollama/ollama.exe" serve
+```
+
+In the activated project shell, set the URL to that server (use port 11434 for a working default server). Check that the offer displays W1 and 250000 paise, then approve with its displayed offer ID:
+
+```powershell
+$env:MODEL_URL = "http://127.0.0.1:11435"
 $env:MODEL_ID = "qwen3-vl:2b-instruct"
 python -m relay.demo run --directory local/model-demo --model local --request "Cancel the white keyboard only"
+python -m relay.demo resume --directory local/model-demo --decision approve --offer-id DISPLAYED_ID
+python -m relay.demo inspect --directory local/model-demo
 ```
 
 The first structured model turn requests the customer-scoped lookup. The resolver checks the proposed line against all owned candidates before offering approval. It accepts a line ID or an item type with optional color. Ambiguous, conflicting and unsupported requests pause for an explicit line choice. Each investigation allows four model turns, four lookups, one malformed-output retry and a 45-second request timeout. Custom requests and local-model runs require a human decision.
@@ -83,11 +92,4 @@ For E03 (“cancel my keyboard”), Qwen proposed B1 on all three runs. Both W1 
 
 Measured on Windows, CPython 3.11.18, Ryzen 5 7535HS and RTX 3050 Laptop GPU (6 GB), using Ollama 0.40.18 and qwen3-vl:2b-instruct Q4_K_M (model ID afc393e3572c). Decoding used temperature 0, seed 7, context 2048 and an 80-token output limit. Requirements pin the tested Python packages.
 
-On the measurement machine, the WindowsApps Ollama launcher could list models but failed to locate its inference runner. The benchmark used the installed executable from a second PowerShell window:
-
-```powershell
-$env:OLLAMA_HOST = "127.0.0.1:11435"
-& "$env:LOCALAPPDATA/Programs/Ollama/ollama.exe" serve
-```
-
-For this configuration set MODEL_URL to http://127.0.0.1:11435 in the evaluation shell. The clean-clone check installed 47 pinned dependencies, reproduced R07 and both resumes, and passed all 54 tests.
+The local evaluator reports model replies separately from attempted calls and exits unsuccessfully if a turn receives no readable model response.
