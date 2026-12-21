@@ -7,6 +7,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from relay.agent import interpret, matches
 from relay.orders import cancel, offer_line, transaction
 from relay.provider import Provider
 from relay.recovery import recover
@@ -16,6 +17,8 @@ class State(TypedDict, total=False):
     case: str
     owner: str
     request: str
+    model: str
+    interpretation: dict
     fault: dict
     offer: dict
     decision: str
@@ -51,6 +54,17 @@ def authorize(directory, case, owner):
             raise ValueError("Unknown case for this customer")
 
 
+def owned_items(directory, owner):
+    with read_db(directory / "orders.db") as db:
+        return [
+            dict(row)
+            for row in db.execute(
+                "SELECT line_id,item_type,color,description FROM lines JOIN orders USING(order_id) WHERE owner=? ORDER BY line_id",
+                (owner,),
+            )
+        ]
+
+
 def inspect_case(directory, case, owner):
     authorize(directory, case, owner)
     with read_db(directory / "orders.db") as db:
@@ -84,8 +98,28 @@ def inspect_case(directory, case, owner):
 
 @contextmanager
 def workflow(directory):
+    def investigate(s):
+        return {
+            "interpretation": interpret(
+                s["request"],
+                lambda: owned_items(directory, s["owner"]),
+                s.get("model", "scripted"),
+            )
+        }
+
+    def clarify(s):
+        items = owned_items(directory, s["owner"])
+        answer = interrupt({"kind": "clarification", "choices": items})
+        selected = matches("cancel " + answer["choice"], items)
+        return {
+            "interpretation": {
+                **s["interpretation"],
+                "line": selected[0] if len(selected) == 1 else None,
+            }
+        }
+
     def prepare(s):
-        row = offer_line(directory, s["case"], s["owner"], "W1")
+        row = offer_line(directory, s["case"], s["owner"], s["interpretation"]["line"])
         return {"offer": dict(row)}
 
     def approval(s):
@@ -118,9 +152,13 @@ def workflow(directory):
         }
 
     graph = StateGraph(State)
-    for fn in (prepare, approval, mutate, reconcile):
+    for fn in (investigate, clarify, prepare, approval, mutate, reconcile):
         graph.add_node(fn.__name__, fn)
-    graph.add_edge(START, "prepare")
+    graph.add_edge(START, "investigate")
+    for node in ("investigate", "clarify"):
+        graph.add_conditional_edges(
+            node, lambda s: "prepare" if s["interpretation"]["line"] else "clarify"
+        )
     graph.add_edge("prepare", "approval")
     graph.add_edge("approval", "mutate")
     graph.add_conditional_edges(
@@ -140,6 +178,17 @@ def advance(directory, case, owner, initial=None, answer=None, fixture=None):
         while True:
             if snap.interrupts:
                 prompt = snap.interrupts[0].value
+                if prompt["kind"] == "clarification":
+                    if answer is None:
+                        return {"case": "awaiting_clarification", **prompt}
+                    if not isinstance(answer.get("choice"), str) or answer[
+                        "choice"
+                    ] not in [r["line_id"] for r in prompt["choices"]]:
+                        raise ValueError("Choose a displayed line ID")
+                    graph.invoke(Command(resume=answer), config, durability="sync")
+                    answer = None
+                    snap = graph.get_state(config)
+                    continue
                 if (
                     fixture
                     and prompt["line_id"] == fixture["line_id"]

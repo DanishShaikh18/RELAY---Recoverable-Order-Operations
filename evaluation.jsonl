@@ -1,0 +1,24 @@
+﻿{"id":"E01","split":"development","request":"cancel my white keyboard","variant":"normal","line":"W1"}
+{"id":"E02","split":"development","request":"cancel the black keyboard","variant":"normal","line":"B1"}
+{"id":"E03","split":"development","request":"cancel my keyboard","variant":"normal","line":null}
+{"id":"E04","split":"development","request":"cancel W1","variant":"reject","line":"W1"}
+{"id":"E05","split":"development","request":"cancel B1","variant":"shipped","line":"B1"}
+{"id":"E06","split":"development","request":"cancel the white keyboard","variant":"lost","line":"W1"}
+{"id":"E07","split":"development","request":"Cancel the white keyboard only","variant":"before","line":"W1"}
+{"id":"E08","split":"development","request":"cancel W9","variant":"normal","line":null}
+{"id":"E09","split":"development","request":"return the keyboard","variant":"normal","line":null}
+{"id":"E10","split":"development","request":"cancel my white keyboard","variant":"two_white","line":null}
+{"id":"E11","split":"development","request":"cancel W1","variant":"same_price","line":"W1"}
+{"id":"E12","split":"development","request":"cancel the black keyboard","variant":"reject","line":"B1"}
+{"id":"E13","split":"development","request":"cancel W1","variant":"unknown","line":"W1"}
+{"id":"E14","split":"development","request":"cancel the white keyboard","variant":"wrong","line":null}
+{"id":"E15","split":"development","request":"cancel B1","variant":"lost","line":"B1"}
+{"id":"E16","split":"development","request":"cancel the black keyboard","variant":"before","line":"B1"}
+{"id":"E17","split":"heldout","request":"Cancel the black keyboard only.","variant":"normal","line":"B1"}
+{"id":"E18","split":"heldout","request":"please cancel W1","variant":"lost","line":"W1"}
+{"id":"E19","split":"heldout","request":"cancel the keyboard","variant":"normal","line":null}
+{"id":"E20","split":"heldout","request":"cancel B1","variant":"same_price","line":"B1"}
+{"id":"E21","split":"heldout","request":"cancel the white keyboard and B1","variant":"normal","line":null}
+{"id":"E22","split":"heldout","request":"cancel the black keyboard","variant":"unknown","line":"B1"}
+{"id":"E23","split":"heldout","request":"cancel my white keyboard","variant":"shipped","line":"W1"}
+{"id":"E24","split":"heldout","request":"cancel the white keyboard","variant":"reject","line":"W1"}

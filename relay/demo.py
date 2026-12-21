@@ -14,10 +14,12 @@ def main():
     parser.add_argument("command", choices=["seed", "run", "resume", "inspect"])
     parser.add_argument("--directory", type=Path, default=Path("local/R07"))
     parser.add_argument("--case", default="R07")
-    parser.add_argument("--model", choices=["scripted"], default="scripted")
+    parser.add_argument("--model", choices=["scripted", "local"], default="scripted")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--decision", choices=["approve", "reject"])
     parser.add_argument("--offer-id")
+    parser.add_argument("--request")
+    parser.add_argument("--choice")
     args = parser.parse_args()
     directory = args.directory
     case = args.case
@@ -38,7 +40,12 @@ def main():
                 .splitlines()[0]
             )
             register(directory, case, owner)
-            scripted = not args.interactive and case == "R07"
+            scripted = (
+                not args.interactive
+                and case == "R07"
+                and args.model == "scripted"
+                and args.request is None
+            )
             if scripted:
                 print(
                     "Using scripted fixture approval for R07",
@@ -52,7 +59,10 @@ def main():
                 initial={
                     "case": case,
                     "owner": owner,
-                    "request": scenario["request"],
+                    "model": args.model,
+                    "request": args.request
+                    if args.request is not None
+                    else scenario["request"],
                     "fault": scenario["fault"] if scripted else {},
                 },
                 fixture=scenario["approval"] if scripted else None,
@@ -63,6 +73,8 @@ def main():
                 if args.decision or args.offer_id
                 else None
             )
+            if args.choice:
+                answer = {"choice": args.choice}
             result = advance(directory, case, owner, answer=answer)
         print(json.dumps(result))
     except (ValueError, sqlite3.Error, OSError) as error:

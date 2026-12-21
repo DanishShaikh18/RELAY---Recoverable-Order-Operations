@@ -37,3 +37,9 @@ python -m relay.demo resume --directory local/manual --decision approve --offer-
 ```
 
 Use reject to decline. Resume without a decision displays the pending offer or continues interrupted execution. Inspect reads order and ledger evidence. RELAY_CUSTOMER selects the simulated session customer (default C7).
+
+## Bounded interpretation
+
+Use --request with run to enter a cancellation. An ambiguous request pauses before an offer. Resume with --choice W1 (or another displayed line ID), inspect the new offer, then approve its ID. The resolver supports a line ID or item type with optional color. The CLI requires human approval for custom requests and local-model runs.
+
+For Ollama, set MODEL_URL to the server base URL and MODEL_ID to an installed model, then pass --model local. The first structured model turn requests the customer-scoped lookup. A later proposal must agree with the deterministic resolver. Four model turns, four lookups, one malformed-output retry and a 45-second request timeout bound execution. The scripted adapter is the offline default.
